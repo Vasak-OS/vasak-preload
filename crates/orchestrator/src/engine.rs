@@ -146,6 +146,15 @@ impl PreloadEngine {
             ModelDelta::default()
         };
 
+        // Olvidar los mapas fuera de la ventana activa antes de predecir: un
+        // archivo que dejó de mapearse no es parte del conjunto de trabajo de
+        // ninguna app, y mantenerlo infla el modelo sin tope.
+        if self.config.sistema.doscan {
+            let window = self.config.modelo.ventana_activa.as_secs();
+            let min_time = now.saturating_sub(window);
+            self.stores.prune_stale_maps(min_time);
+        }
+
         let prediction = if self.config.sistema.dopredict {
             self.services.predictor.predict(&self.stores)
         } else {
@@ -1403,5 +1412,106 @@ mod tests {
         assert_eq!(edge.time_to_leave, [1.5, 2.5, 3.5, 4.5]);
         assert_eq!(edge.transition_prob[2][3], 0.25);
         assert_eq!(edge.both_running_time, 321);
+    }
+
+    /// Escáner que reporta un ejecutable con un mapa mientras `visible` sea true.
+    #[derive(Debug)]
+    struct MapScanner {
+        visible: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Scanner for MapScanner {
+        fn scan(&mut self, time: u64, scan_id: u64) -> Result<Observation, Error> {
+            let mut events = vec![ObservationEvent::ObsBegin { time, scan_id }];
+            if self.visible.load(Ordering::SeqCst) {
+                events.push(ObservationEvent::CandidateExe {
+                    exe: CandidateExe::new("/usr/bin/app".into(), 7),
+                });
+                events.push(ObservationEvent::Map {
+                    segment: MapSegment::new("/usr/lib/libfoo.so".into(), 0, 4096, 0),
+                    pid: 7,
+                });
+            }
+            events.push(ObservationEvent::ObsEnd {
+                time,
+                scan_id,
+                warnings: Vec::new(),
+            });
+            Ok(events)
+        }
+    }
+
+    #[tokio::test]
+    async fn un_mapa_que_deja_de_verse_se_olvida_al_salir_de_la_ventana() {
+        let mut config = Config::default();
+        config.sistema.doscan = true;
+        config.sistema.dopredict = false;
+        config.sistema.doprefetch = false;
+        config.modelo.ciclo = Duration::from_secs(100);
+        config.modelo.ventana_activa = Duration::from_secs(250);
+
+        let visible = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let services = Services {
+            scanner: Box::new(MapScanner {
+                visible: visible.clone(),
+            }),
+            admission: Box::new(DefaultAdmissionPolicy::new(vec![], vec![], 100_000_000)),
+            updater: Box::new(DefaultModelUpdater::new()),
+            predictor: Box::new(crate::prediction::MarkovPredictor::new()),
+            planner: Box::new(crate::prefetch::GreedyPrefetchPlanner::new()),
+            prefetcher: Box::new(NoopPrefetcher),
+            repo: Box::new(NoopRepository),
+            clock: Box::new(FakeClock::new(0)),
+        };
+        let mut engine = PreloadEngine::new(config, services).await.unwrap();
+
+        engine.tick().await.unwrap(); // t=0: se ve el mapa
+        assert_eq!(engine.stores.maps.len(), 1);
+
+        visible.store(false, Ordering::SeqCst);
+        engine.tick().await.unwrap(); // t=100
+        engine.tick().await.unwrap(); // t=200: aún dentro de la ventana
+        assert_eq!(
+            engine.stores.maps.len(),
+            1,
+            "dentro de la ventana sobrevive"
+        );
+
+        engine.tick().await.unwrap(); // t=300: 0 < 300-250
+        assert_eq!(engine.stores.maps.len(), 0, "fuera de la ventana se olvida");
+        let exe = engine
+            .stores
+            .exes
+            .id_by_key(&ExeKey::new("/usr/bin/app".into()))
+            .unwrap();
+        assert!(engine.stores.exe_maps.maps_for_exe(exe).is_empty());
+    }
+
+    #[tokio::test]
+    async fn un_mapa_que_se_sigue_viendo_nunca_se_olvida() {
+        let mut config = Config::default();
+        config.sistema.doscan = true;
+        config.sistema.dopredict = false;
+        config.sistema.doprefetch = false;
+        config.modelo.ciclo = Duration::from_secs(100);
+        config.modelo.ventana_activa = Duration::from_secs(250);
+
+        let services = Services {
+            scanner: Box::new(MapScanner {
+                visible: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            }),
+            admission: Box::new(DefaultAdmissionPolicy::new(vec![], vec![], 100_000_000)),
+            updater: Box::new(DefaultModelUpdater::new()),
+            predictor: Box::new(crate::prediction::MarkovPredictor::new()),
+            planner: Box::new(crate::prefetch::GreedyPrefetchPlanner::new()),
+            prefetcher: Box::new(NoopPrefetcher),
+            repo: Box::new(NoopRepository),
+            clock: Box::new(FakeClock::new(0)),
+        };
+        let mut engine = PreloadEngine::new(config, services).await.unwrap();
+        for _ in 0..6 {
+            engine.tick().await.unwrap();
+        }
+        assert_eq!(engine.stores.maps.len(), 1);
     }
 }
