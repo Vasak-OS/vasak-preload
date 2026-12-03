@@ -59,4 +59,84 @@ impl Stores {
     pub fn active_exes(&self) -> HashSet<ExeId> {
         self.active.exes()
     }
+
+    /// Olvida los mapas no vistos desde `min_update_time` y los desprende de
+    /// sus ejecutables. Sin esto el modelo crece sin tope: cada archivo que
+    /// algún proceso mapeó alguna vez (journals, caches, bases) se queda para
+    /// siempre, el snapshot se infla a cientos de MB y reescribirlo entero en
+    /// cada autoguardado quema CPU y disco.
+    pub fn prune_stale_maps(&mut self, min_update_time: u64) {
+        let stale: Vec<MapId> = self
+            .maps
+            .iter()
+            .filter(|(_, m)| m.update_time < min_update_time)
+            .map(|(id, _)| id)
+            .collect();
+        for map_id in stale {
+            self.exe_maps.remove_map(map_id);
+            self.maps.remove(map_id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map_at(path: &str, time: u64) -> MapSegment {
+        MapSegment::new(path.into(), 0, 4096, time)
+    }
+
+    #[test]
+    fn la_poda_olvida_el_mapa_viejo_y_lo_desprende_de_su_exe() {
+        let mut stores = Stores::default();
+        let exe = stores.ensure_exe(ExeKey::new("/usr/bin/app".into()));
+        let viejo = map_at("/var/lib/viejo.dat", 10);
+        let key_viejo = viejo.key();
+        let viejo_id = stores.ensure_map(viejo);
+        stores.attach_map(exe, viejo_id);
+
+        stores.prune_stale_maps(11);
+
+        assert_eq!(stores.maps.len(), 0);
+        assert!(stores.maps.id_by_key(&key_viejo).is_none());
+        assert!(stores.exe_maps.maps_for_exe(exe).is_empty());
+        assert!(stores.exe_maps.exes_for_map(viejo_id).is_empty());
+    }
+
+    #[test]
+    fn la_poda_conserva_el_mapa_dentro_de_la_ventana() {
+        let mut stores = Stores::default();
+        let exe = stores.ensure_exe(ExeKey::new("/usr/bin/app".into()));
+        let viejo_id = stores.ensure_map(map_at("/viejo", 10));
+        let reciente_id = stores.ensure_map(map_at("/reciente", 100));
+        let justo_id = stores.ensure_map(map_at("/justo", 50));
+        for id in [viejo_id, reciente_id, justo_id] {
+            stores.attach_map(exe, id);
+        }
+
+        stores.prune_stale_maps(50);
+
+        assert_eq!(stores.maps.len(), 2);
+        let mut quedan = stores.exe_maps.maps_for_exe(exe);
+        quedan.sort();
+        let mut esperados = vec![reciente_id, justo_id];
+        esperados.sort();
+        assert_eq!(quedan, esperados);
+    }
+
+    #[test]
+    fn la_poda_de_un_mapa_compartido_lo_quita_de_todos_los_exes() {
+        let mut stores = Stores::default();
+        let a = stores.ensure_exe(ExeKey::new("/usr/bin/a".into()));
+        let b = stores.ensure_exe(ExeKey::new("/usr/bin/b".into()));
+        let id = stores.ensure_map(map_at("/compartido", 1));
+        stores.attach_map(a, id);
+        stores.attach_map(b, id);
+
+        stores.prune_stale_maps(2);
+
+        assert!(stores.exe_maps.maps_for_exe(a).is_empty());
+        assert!(stores.exe_maps.maps_for_exe(b).is_empty());
+    }
 }

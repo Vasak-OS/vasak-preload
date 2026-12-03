@@ -39,6 +39,14 @@ impl MapStore {
         (id, true)
     }
 
+    /// Olvida un mapa. Sin esto el almacén sólo crece: cada archivo mapeado
+    /// alguna vez (journals, caches, bases) queda para siempre.
+    pub fn remove(&mut self, id: MapId) {
+        if let Some(segment) = self.inner.remove(id) {
+            self.by_key.remove(&segment.key());
+        }
+    }
+
     pub fn get(&self, id: MapId) -> Option<&MapSegment> {
         self.inner.get(id)
     }
@@ -83,5 +91,19 @@ mod tests {
 
         assert!(!store.is_empty());
         assert_eq!(store.len(), 1);
+    }
+
+    #[test]
+    fn quitar_un_mapa_lo_saca_del_almacen_y_del_indice_por_clave() {
+        let mut store = MapStore::default();
+        let seg = MapSegment::new(PathBuf::from("/usr/lib/libc.so"), 0, 4096, 0);
+        let key = seg.key();
+        let id = store.ensure(seg);
+
+        store.remove(id);
+
+        assert_eq!(store.len(), 0);
+        assert!(store.get(id).is_none());
+        assert!(store.id_by_key(&key).is_none());
     }
 }

@@ -104,6 +104,21 @@ pub trait AdmissionPolicy: Send + Sync {
     }
 }
 
+/// Archivos de datos que rotan o se reescriben sin parar (journals de systemd,
+/// bases SQLite con su WAL/SHM, caches): mapearlos no vale una precarga y
+/// genera un aluvión de segmentos distintos que infla el modelo. No son código
+/// ni bibliotecas, así que no se rastrean.
+fn es_dato_volatil(path: &Path) -> bool {
+    let p = path.to_string_lossy();
+    if p.contains("/.cache/") || p.contains("/var/log/journal/") {
+        return true;
+    }
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("sqlite" | "sqlite-wal" | "sqlite-shm" | "db" | "db-journal" | "journal" | "log")
+    )
+}
+
 /// Política de admisión por defecto: permite todo según configuración.
 #[derive(Debug)]
 pub struct DefaultAdmissionPolicy {
@@ -143,7 +158,7 @@ impl AdmissionPolicy for DefaultAdmissionPolicy {
     }
 
     fn allow_map(&self, path: &Path) -> bool {
-        Self::matches_prefix(path, &self.mapprefix)
+        Self::matches_prefix(path, &self.mapprefix) && !es_dato_volatil(path)
     }
 
     fn decide(&self, candidate: &super::CandidateExe) -> AdmissionDecision {
@@ -187,5 +202,68 @@ impl AdmissionPolicy for DefaultAdmissionPolicy {
 
     fn stats(&self) -> Option<&AdmissionPolicyStats> {
         Some(&self.stats)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn politica() -> DefaultAdmissionPolicy {
+        DefaultAdmissionPolicy::new(vec![], vec![], 100_000_000)
+    }
+
+    #[test]
+    fn se_rechazan_los_archivos_de_datos_volatiles() {
+        let p = politica();
+        for ruta in [
+            "/home/u/.local/share/app/estado.sqlite",
+            "/home/u/.local/share/app/estado.sqlite-wal",
+            "/home/u/.local/share/app/estado.sqlite-shm",
+            "/home/u/datos/app.db",
+            "/home/u/datos/app.db-journal",
+            "/home/u/datos/app.journal",
+            "/var/log/app.log",
+            "/home/u/.cache/mozilla/entry",
+            "/var/log/journal/abc123/system.journal",
+        ] {
+            assert!(!p.allow_map(Path::new(ruta)), "{ruta} debería rechazarse");
+        }
+    }
+
+    #[test]
+    fn se_aceptan_las_bibliotecas_y_binarios_normales() {
+        let p = politica();
+        for ruta in [
+            "/usr/lib/libc.so.6",
+            "/usr/lib/libfoo.so",
+            "/usr/bin/firefox",
+        ] {
+            assert!(p.allow_map(Path::new(ruta)), "{ruta} debería aceptarse");
+        }
+    }
+
+    #[test]
+    fn un_mapa_volatil_no_cuenta_como_aceptado_al_decidir() {
+        let p = politica();
+        let mut c = super::super::CandidateExe::new("/usr/bin/app".into(), 1);
+        c.maps.push(crate::domain::MapSegment::new(
+            "/usr/lib/libc.so.6".into(),
+            0,
+            4096,
+            0,
+        ));
+        c.maps.push(crate::domain::MapSegment::new(
+            "/x/estado.sqlite".into(),
+            0,
+            4096,
+            0,
+        ));
+        assert!(matches!(
+            p.decide(&c),
+            AdmissionDecision::Accept {
+                completeness: Completeness::Partial
+            }
+        ));
     }
 }

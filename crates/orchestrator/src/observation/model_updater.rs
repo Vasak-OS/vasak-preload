@@ -98,7 +98,12 @@ impl ModelUpdater for DefaultModelUpdater {
                         }
                         Completeness::Partial | Completeness::Full => {
                             for map in &candidate.maps {
-                                let map_id = stores.ensure_map(map.clone());
+                                // El escáner no fecha los mapas: se fechan al
+                                // observarlos, para que la poda sepa cuáles
+                                // dejaron de verse y pueda olvidarlos.
+                                let mut segment = map.clone();
+                                segment.update_time = current_time;
+                                let map_id = stores.ensure_map(segment);
                                 stores.attach_map(exe_id, map_id);
                                 delta.maps_added += 1;
                             }
@@ -523,5 +528,33 @@ mod tests {
             assert_eq!(delta.maps_added, maps);
             assert_eq!(stores.maps.len(), maps as usize);
         }
+    }
+
+    #[test]
+    fn al_observar_un_mapa_se_le_estampa_el_tiempo_actual() {
+        let mut stores = Stores::default();
+        let mut updater = DefaultModelUpdater::new();
+        // El escáner real deja el mapa con update_time 0; el updater lo fecha.
+        let obs = vec![
+            ObservationEvent::ObsBegin {
+                time: 500,
+                scan_id: 1,
+            },
+            ObservationEvent::CandidateExe {
+                exe: CandidateExe::new("/usr/bin/app".into(), 1),
+            },
+            ObservationEvent::Map {
+                segment: MapSegment::new("/usr/lib/libfoo.so".into(), 0, 4096, 0),
+                pid: 1,
+            },
+            ObservationEvent::ObsEnd {
+                time: 500,
+                scan_id: 1,
+                warnings: vec![],
+            },
+        ];
+        updater.apply(&mut stores, &obs, &open_policy()).unwrap();
+        let (_, map) = stores.maps.iter().next().expect("el mapa se registró");
+        assert_eq!(map.update_time, 500);
     }
 }
