@@ -1412,9 +1412,9 @@ dependencies = [
 
 [[package]]
 name = "nix"
-version = "0.31.4"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
  "bitflags",
  "cfg-if",
@@ -2590,7 +2590,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vasak-preload-cli"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "clap",
  "dirs",
@@ -2605,7 +2605,7 @@ dependencies = [
 
 [[package]]
 name = "vasak-preload-config"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "dirs",
  "proptest",
@@ -2618,7 +2618,7 @@ dependencies = [
 
 [[package]]
 name = "vasak-preload-daemon"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "clap",
  "dirs",
@@ -2639,7 +2639,7 @@ dependencies = [
 
 [[package]]
 name = "vasak-preload-orchestrator"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-trait",
  "futures",
@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "vasak-preload-protocol"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "serde",
  "serde_json",
